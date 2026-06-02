@@ -37,34 +37,52 @@ public:
     }
 
     timer_ = this->create_wall_timer(
-      std::chrono::seconds(2),
+      std::chrono::seconds(1),
       std::bind(&DynamixelNode::move_motor, this));
   }
 
 private:
   void move_motor()
   {
-    static bool toggle = false;
-    int goal_position = toggle ? 1024 : 3072;
+    if (step_ == 0) {
+      for (auto id : DXL_IDS) {
+        int goal_position = 0;
 
-    for (auto id : DXL_IDS) {
-      packetHandler_->write4ByteTxRx(
-        portHandler_,
-        id,
-        ADDR_GOAL_POSITION,
-        goal_position
-      );
+        if (id == 1) {
+          // ID 1: range between 1810 and 4095
+          goal_position = toggle_ ? 1810 : 4095;
+        } else if (id == 10) {
+          // ID 10: small motion between 1810 and 2500
+          goal_position = toggle_ ? 1750 : 2550;
+        } else {
+          // fallback: full range
+          goal_position = toggle_ ? 0 : 4095;
+        }
 
-      RCLCPP_INFO(this->get_logger(),
-        "ID %d -> Move to %d", id, goal_position);
+        packetHandler_->write4ByteTxRx(
+          portHandler_,
+          id,
+          ADDR_GOAL_POSITION,
+          goal_position
+        );
+
+        RCLCPP_INFO(this->get_logger(),
+          "ID %d -> Move to %d", id, goal_position);
+      }
+
+      step_ = 1; // wait cycle
+    } else {
+      // 1秒待ってから状態を反転し、次の送信で別方向へ移動する
+      toggle_ = !toggle_;
+      step_ = 0;
     }
-
-    toggle = !toggle;
   }
 
   rclcpp::TimerBase::SharedPtr timer_;
   dynamixel::PortHandler *portHandler_;
   dynamixel::PacketHandler *packetHandler_;
+  bool toggle_ = false;
+  int step_ = 0;
 };
 
 int main(int argc, char * argv[])

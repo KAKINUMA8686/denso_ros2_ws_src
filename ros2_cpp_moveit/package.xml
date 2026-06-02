@@ -1,19 +1,24 @@
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
-  <name>denso_arm_position_control</name>
+  <name>ros2_cpp_moveit</name>
   <version>0.0.0</version>
-  <description>Arm position control package for DENSO VS060 robot using MoveIt</description>
-  <maintainer email="kakinuma_orin@todo.todo">kakinuma_orin</maintainer>
-  <license>MIT</license>
+  <description>TODO: Package description</description>
+  <maintainer email="kakinuma-haruki@ynl.t.u-tokyo.ac.jp">haruki</maintainer>
+  <license>TODO: License declaration</license>
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <depend>rclcpp</depend>
+  <depend>moveit_ros_planning_interface</depend>
+  <depend>moveit_ros_planning</depend>
+  <depend>tf2</depend>
+  <depend>tf2_geometry_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>moveit_core</depend>
-  <depend>moveit_ros_planning_interface</depend>
-  <depend>denso_robot_core_interfaces</depend>
+  <depend>moveit_kinematics</depend>
+
+
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>

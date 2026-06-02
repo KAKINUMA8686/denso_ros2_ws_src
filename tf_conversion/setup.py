@@ -1,6 +1,6 @@
 from setuptools import setup
 
-package_name = 'TF_conversion'
+package_name = 'tf_conversion'
 
 setup(
     name=package_name,
@@ -19,7 +19,7 @@ setup(
     license='Apache License 2.0',
     entry_points={
         'console_scripts': [
-            'pose_transform = TF_conversion.pose_transform_node:main',
+            'pose_transform = tf_conversion.pose_transform_node:main',
         ],
     },
 )
