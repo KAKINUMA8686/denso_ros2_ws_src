@@ -9,6 +9,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(moveit_ros_planning_interface REQUIRED)
 find_package(moveit_ros_planning REQUIRED)
+find_package(moveit_msgs REQUIRED)
 find_package(tf2 REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
@@ -36,6 +37,7 @@ set(MY_DEPENDENCIES
   rclcpp
   moveit_ros_planning_interface
   moveit_ros_planning
+  moveit_msgs
   moveit_core
   moveit_kinematics
   geometry_msgs
@@ -55,12 +57,15 @@ target_link_libraries(sub_and_execute dxl_sbc_cpp)
 add_executable(get_twist_node src/get_twist.cpp)
 ament_target_dependencies(get_twist_node ${MY_DEPENDENCIES})
 
-
+add_executable(cartesian_path_node src/cartesian_path.cpp)
+ament_target_dependencies(cartesian_path_node ${MY_DEPENDENCIES})
+target_link_libraries(cartesian_path_node dxl_sbc_cpp)
 
 install(TARGETS
   initialize_node
   sub_and_execute
   get_twist_node
+  cartesian_path_node
   DESTINATION lib/${PROJECT_NAME}
 )
 

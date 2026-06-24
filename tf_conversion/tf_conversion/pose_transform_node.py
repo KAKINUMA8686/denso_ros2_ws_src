@@ -42,11 +42,12 @@ class PoseTransformNode(Node):
 
     def callback(self, msg):
         try:
-            transformed_point = self.tf_buffer.transform(
-                msg,
+            transform = self.tf_buffer.lookup_transform(
                 self.target_frame,
-                timeout=rclpy.duration.Duration(seconds=0.5)
+                msg.header.frame_id,
+                rclpy.time.Time()
             )
+            transformed_point = tf2_geometry_msgs.do_transform_point(msg, transform)
 
             pose = PoseStamped()
             pose.header = transformed_point.header

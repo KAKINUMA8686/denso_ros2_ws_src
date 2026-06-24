@@ -4,6 +4,7 @@
 #include <dynamixel_sdk/dynamixel_sdk.h>
 
 #include <chrono>
+#include <string>
 
 namespace
 {
@@ -64,6 +65,24 @@ void writeGoalPosition(
   RCLCPP_INFO(logger, "Dynamixel ID %d -> Move to %d", id, goal_position);
 }
 
+void parseTargetPosition(int argc, char ** argv, double & x, double & y, double & z)
+{
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg(argv[i]);
+    try {
+      if (arg.rfind("--x=", 0) == 0) {
+        x = std::stod(arg.substr(4));
+      } else if (arg.rfind("--y=", 0) == 0) {
+        y = std::stod(arg.substr(4));
+      } else if (arg.rfind("--z=", 0) == 0) {
+        z = std::stod(arg.substr(4));
+      }
+    } catch (const std::exception & e) {
+      fprintf(stderr, "Invalid argument '%s': %s\n", arg.c_str(), e.what());
+    }
+  }
+}
+
 void moveDynamixelsForInitialize(const rclcpp::Logger & logger)
 {
   dynamixel::PortHandler * portHandler = nullptr;
@@ -75,7 +94,7 @@ void moveDynamixelsForInitialize(const rclcpp::Logger & logger)
 
   writeGoalPosition(logger, portHandler, packetHandler, DXL_ID_10, 2550);
   rclcpp::sleep_for(std::chrono::seconds(1));
-  writeGoalPosition(logger, portHandler, packetHandler, DXL_ID_1, 1810);
+  writeGoalPosition(logger, portHandler, packetHandler, DXL_ID_1, 4095);
 
   portHandler->closePort();
 }
@@ -83,6 +102,11 @@ void moveDynamixelsForInitialize(const rclcpp::Logger & logger)
 
 int main(int argc, char** argv)
 {
+  double target_x = 0.25;
+  double target_y = 0.0;
+  double target_z = 0.65;
+  parseTargetPosition(argc, argv, target_x, target_y, target_z);
+
   rclcpp::init(argc, argv);
   auto node = rclcpp::Node::make_shared("initialize_node");
 
@@ -100,9 +124,9 @@ int main(int argc, char** argv)
 
   // 目標位置を設定
   geometry_msgs::msg::Pose target_pose;
-  target_pose.position.x = 0.4;
-  target_pose.position.y = 0.10;
-  target_pose.position.z = 0.45;
+  target_pose.position.x = target_x;
+  target_pose.position.y = target_y;
+  target_pose.position.z = target_z;
 
   tf2::Quaternion q;
   q.setRPY(0, M_PI/2, 0);   // RPY → quaternion
