@@ -1,0 +1,32 @@
+# bottom_insert のパラメータ
+# 使い方: ros2 run ros2_cpp_moveit bottom_insert --ros-args \
+#           --params-file $(ros2 pkg prefix ros2_cpp_moveit)/share/ros2_cpp_moveit/config/bottom_insert.yaml
+bottom_insert:
+  ros__parameters:
+    # ---- ハンドの板（TODO: 実寸を入れる）----
+    # 座標系は IK 先端リンク（J7 = J6 から z 方向に 0.212 m 先）。原点が果実中心に合わせられ、
+    # +z が差し込み方向。J6 から測った値は 0.212 を引いて入れる
+    # 2枚の板は xz 平面に平行で、y = ±plate_gap/2 に並ぶ
+    plate_gap: 0.08          # 2枚の板の中心間距離 [m]
+    plate_width: 0.10        # 板の幅（x 方向）[m]
+    plate_thickness: 0.015   # 板の厚さ（y 方向）[m]
+    plate_z_min: -0.012      # 板の根元側の z 位置 [m]（J6 基準で 0.20）
+    plate_z_max: 0.018       # 板の先端側の z 位置 [m]（J6 基準で 0.23）
+
+    # ---- 接触回避 ----
+    use_contact_avoidance: true
+    env_points_topic: /env_points
+    contact_margin: 0.01         # 板の周りにとる余裕 [m]
+    fruit_exclude_radius: 0.05   # 果実中心からこの距離以内の点は数えない [m]
+    roll_step_deg: 5.0           # 回転角の評価刻み [deg]
+    cost_smoothing_deg: 15.0     # 隣り合う角度のコストを平均する幅 [deg]
+    max_contact_points: -1       # 最小コストがこれを超えたら中止（負なら無効）
+    dry_run: false               # true なら角度選択と経路確認のみで動かさない
+    # シミュレーションでは false にして、実機のグリッパー（Dynamixel）に触らない
+    use_dynamixel: true
+
+    # ---- 差し込み経路 ----
+    max_joint_step: 0.5              # 1ステップで許す関節角変化 [rad]
+    # 上を超えても、その間の手先のずれがこの範囲なら許す（手首特異姿勢での j4/j6 の入れ替わり対策）
+    path_position_tolerance: 0.005   # [m]
+    path_angle_tolerance_deg: 5.0    # [deg]

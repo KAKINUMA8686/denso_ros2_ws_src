@@ -14,40 +14,83 @@ constexpr int ADDR_OPERATING_MODE = 11;
 
 constexpr double PROTOCOL_VERSION = 2.0;
 constexpr int BAUDRATE = 1000000;
-constexpr const char * DEVICENAME = "/dev/ttyUSB0";
+constexpr const char * DEVICENAME = "/dev/ttyUSB1";
 
 constexpr int DXL_ID_1 = 1;
 constexpr int DXL_ID_10 = 10;
 
+// bool initDynamixels(
+//   const rclcpp::Logger & logger,
+//   dynamixel::PortHandler *& portHandler,
+//   dynamixel::PacketHandler *& packetHandler)
+// {
+//   portHandler = dynamixel::PortHandler::getPortHandler(DEVICENAME);
+//   packetHandler = dynamixel::PacketHandler::getPacketHandler(PROTOCOL_VERSION);
+
+//   if (!portHandler->openPort()) {
+//     RCLCPP_ERROR(logger, "Failed to open Dynamixel port: %s", DEVICENAME);
+//     portHandler = nullptr;
+//     return false;
+//   }
+
+//   if (!portHandler->setBaudRate(BAUDRATE)) {
+//     RCLCPP_ERROR(logger, "Failed to set Dynamixel baudrate: %d", BAUDRATE);
+//     portHandler->closePort();
+//     portHandler = nullptr;
+//     return false;
+//   }
+
+//   for (const auto id : {DXL_ID_1, DXL_ID_10}) {
+//     packetHandler->write1ByteTxRx(portHandler, id, ADDR_OPERATING_MODE, 3);
+//     packetHandler->write1ByteTxRx(portHandler, id, ADDR_TORQUE_ENABLE, 1);
+//     RCLCPP_INFO(logger, "Initialized Dynamixel ID %d", id);
+//   }
+
+//   return true;
+// }
+
 bool initDynamixels(
-  const rclcpp::Logger & logger,
-  dynamixel::PortHandler *& portHandler,
-  dynamixel::PacketHandler *& packetHandler)
+    const rclcpp::Logger & logger,
+    dynamixel::PortHandler *& portHandler,
+    dynamixel::PacketHandler *& packetHandler)
 {
-  portHandler = dynamixel::PortHandler::getPortHandler(DEVICENAME);
-  packetHandler = dynamixel::PacketHandler::getPacketHandler(PROTOCOL_VERSION);
+    packetHandler = dynamixel::PacketHandler::getPacketHandler(PROTOCOL_VERSION);
 
-  if (!portHandler->openPort()) {
-    RCLCPP_ERROR(logger, "Failed to open Dynamixel port: %s", DEVICENAME);
+    std::vector<std::string> ports = {
+        "/dev/ttyUSB1",
+        "/dev/ttyUSB0"
+    };
+
+    for (const auto &port_name : ports)
+    {
+        portHandler = dynamixel::PortHandler::getPortHandler(port_name.c_str());
+
+        if (!portHandler->openPort()) {
+            RCLCPP_WARN(logger, "Failed to open %s", port_name.c_str());
+            continue;
+        }
+
+        if (!portHandler->setBaudRate(BAUDRATE)) {
+            RCLCPP_WARN(logger, "Failed to set baudrate on %s", port_name.c_str());
+            portHandler->closePort();
+            continue;
+        }
+
+        RCLCPP_INFO(logger, "Connected to %s", port_name.c_str());
+
+        for (const auto id : {DXL_ID_1, DXL_ID_10}) {
+            packetHandler->write1ByteTxRx(portHandler, id, ADDR_OPERATING_MODE, 3);
+            packetHandler->write1ByteTxRx(portHandler, id, ADDR_TORQUE_ENABLE, 1);
+        }
+
+        return true;
+    }
+
     portHandler = nullptr;
+    RCLCPP_ERROR(logger, "Could not open /dev/ttyUSB0 or /dev/ttyUSB1");
     return false;
-  }
-
-  if (!portHandler->setBaudRate(BAUDRATE)) {
-    RCLCPP_ERROR(logger, "Failed to set Dynamixel baudrate: %d", BAUDRATE);
-    portHandler->closePort();
-    portHandler = nullptr;
-    return false;
-  }
-
-  for (const auto id : {DXL_ID_1, DXL_ID_10}) {
-    packetHandler->write1ByteTxRx(portHandler, id, ADDR_OPERATING_MODE, 3);
-    packetHandler->write1ByteTxRx(portHandler, id, ADDR_TORQUE_ENABLE, 1);
-    RCLCPP_INFO(logger, "Initialized Dynamixel ID %d", id);
-  }
-
-  return true;
 }
+
 
 void writeGoalPosition(
   const rclcpp::Logger & logger,
@@ -94,7 +137,7 @@ void moveDynamixelsForInitialize(const rclcpp::Logger & logger)
 
   writeGoalPosition(logger, portHandler, packetHandler, DXL_ID_10, 2550);
   rclcpp::sleep_for(std::chrono::seconds(1));
-  writeGoalPosition(logger, portHandler, packetHandler, DXL_ID_1, 4095);
+  writeGoalPosition(logger, portHandler, packetHandler, DXL_ID_1, 1240);
 
   portHandler->closePort();
 }
@@ -108,7 +151,7 @@ int main(int argc, char** argv)
   parseTargetPosition(argc, argv, target_x, target_y, target_z);
 
   rclcpp::init(argc, argv);
-  auto node = rclcpp::Node::make_shared("initialize_node");
+  auto node = rclcpp::Node::make_shared("initialize_harvesting");
 
   // MoveGroupInterfaceの作成（panda_armグループ）
   moveit::planning_interface::MoveGroupInterface move_group(node, "arm");

@@ -1,0 +1,14 @@
+# SH-C31A (CANable 2.0ベース, USB ID 1d50:606f) を挿したら
+# 固定名 canrs00 にリネームし、1Mbpsで自動upする。
+#
+# インストール方法 (1回だけ、sudoが必要):
+#   sudo cp 99-rs00-can.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --action=add --subsystem-match=net   (またはUSBを挿し直す)
+#
+# 複数のgs_usbアダプタを同時に挿す場合はこのルールのままだと名前が衝突するので、
+# ATTRS{serial}=="..." 等を追加して個体を区別すること。
+
+# 注意: add イベント時点のKERNEL名は can2 等のままなので、リネームとup処理は同じ行に書く
+# (KERNEL=="canrs00" でマッチさせる2行目方式だと add 時に発火しない)。
+SUBSYSTEM=="net", ACTION=="add", KERNEL=="can*", SUBSYSTEMS=="usb", ATTRS{idVendor}=="1d50", ATTRS{idProduct}=="606f", NAME="canrs00", RUN+="/usr/sbin/ip link set canrs00 up type can bitrate 1000000"

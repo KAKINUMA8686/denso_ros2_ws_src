@@ -1,0 +1,64 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Cell Size: 0.1
+      Plane Cell Count: 20
+      Reference Frame: <Fixed Frame>
+    - Class: rviz_default_plugins/RobotModel
+      Name: RobotModel
+      Enabled: true
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+        Durability Policy: Transient Local
+    - Class: rviz_default_plugins/PointCloud2
+      Name: EnvPoints
+      Enabled: true
+      Topic:
+        Value: /env_points
+      Style: Points
+      Size (Pixels): 3
+      Color Transformer: FlatColor
+      Color: 60; 160; 60
+      Decay Time: 1000
+    - Class: rviz_default_plugins/MarkerArray
+      Name: FakeScene
+      Enabled: true
+      Topic:
+        Value: /fake_scene/markers
+    - Class: rviz_default_plugins/MarkerArray
+      Name: ContactMarkers
+      Enabled: true
+      Topic:
+        Value: /bottom_insert/contact_markers
+  Enabled: true
+  Global Options:
+    Background Color: 48; 48; 48
+    Fixed Frame: base_link
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 0.8
+      Focal Point:
+        X: 0.42
+        Y: 0
+        Z: 0.55
+      Pitch: 0.05
+      Yaw: 0
+      Name: Current View
+      Target Frame: <Fixed Frame>
+Window Geometry:
+  Height: 700
+  Width: 900

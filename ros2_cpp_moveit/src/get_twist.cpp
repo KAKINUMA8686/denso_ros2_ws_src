@@ -134,8 +134,20 @@ public:
       twist_waypoints.push_back(twist_pose);
 
       moveit_msgs::msg::RobotTrajectory twist_traj;
-      double twist_fraction = move_group_->computeCartesianPath(
+      const double twist_fraction = move_group_->computeCartesianPath(
         twist_waypoints, 0.01, 0.0, twist_traj);
+      RCLCPP_INFO(
+        node_->get_logger(),
+        "Twist Cartesian path computed: %.2f%%",
+        twist_fraction * 100.0);
+
+      if (twist_fraction < 0.85) {
+        RCLCPP_WARN(
+          node_->get_logger(),
+          "Twist Cartesian path was only computed to %.2f%%. Aborting twist.",
+          twist_fraction * 100.0);
+        return;
+      }
 
       robot_trajectory::RobotTrajectory rt_twist(
         move_group_->getCurrentState()->getRobotModel(), "arm");
