@@ -30,7 +30,7 @@ public:
     using RS00 = candevice::RS00;
 
     const std::string ifname = this->declare_parameter<std::string>("ifname", "canrs00");
-    const int motor_can_id = this->declare_parameter<int>("motor_can_id", 0x7F);
+    const int motor_can_id = this->declare_parameter<int>("motor_can_id", 10);
     const double control_rate_hz = this->declare_parameter<double>("control_rate_hz", 50.0);
     const double limit_speed = this->declare_parameter<double>("limit_speed", 1.0);      // [rad/s]
     const double limit_current = this->declare_parameter<double>("limit_current", 3.0);  // [A]

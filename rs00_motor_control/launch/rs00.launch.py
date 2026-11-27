@@ -11,7 +11,7 @@ def generate_launch_description():
             output='screen',
             parameters=[{
                 'ifname': 'canrs00',
-                'motor_can_id': 0x7F,
+                'motor_can_id': 10,
                 'control_rate_hz': 50.0,
                 'limit_speed': 1.0,      # [rad/s]
                 'limit_current': 3.0,    # [A]

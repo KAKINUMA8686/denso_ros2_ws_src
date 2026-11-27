@@ -1,0 +1,18 @@
+# はさみの切断シーケンス (開く→閉じる→接触検出→トルクを上げて切断→開く)
+# 0以下の値はパラメータ (rs00_scissors.yaml) の既定値を使う
+float64 tau_cut        # [Nm] 切断時のトルク上限
+float64 close_speed    # [rad/s] 閉じる速度
+bool keep_closed       # true: 成功後も閉じたまま保持する (失敗時は常に開く)
+---
+bool success
+string outcome         # SUCCESS / NOT_CUT / TIMEOUT / OUT_OF_RANGE / FAULT / CANCELED / OPEN_FAILED / BUSY
+string message
+float64 peak_effort    # [Nm]
+float64 contact_angle  # [rad] 接触を検出した角度 (未接触なら NaN)
+float64 final_angle    # [rad]
+float64 temperature    # [degC]
+---
+string phase           # OPEN / CLOSE_FREE / CUT / FINISH / RELEASE / DONE
+float64 angle          # [rad]
+float64 effort         # [Nm]
+float64 tau_cap        # [Nm] 現在のトルク上限

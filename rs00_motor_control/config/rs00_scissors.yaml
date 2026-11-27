@@ -1,0 +1,50 @@
+# RS00 はさみ用パラメータ (rs00_scissors_node / rs00_angle_cli 共通)
+# 角度は [rad]。
+# 全開・全閉は rs00_angle_cli の co / cc で ~/.ros/rs00_scissors_calibration.yaml に保存され、
+# そのファイルがあれば scissors.open_angle / closed_angle より優先される (下の値はファイルが無いときの予備)。
+# 角度指令は position_min〜max の外なら拒否 (打ち間違い防止)。切断中だけは全開〜全閉 ± range_margin で中断。
+/**:
+  ros__parameters:
+    ifname: canrs00
+    motor_can_id: 10
+    control_rate_hz: 50.0
+    limit_speed: 1.0        # [rad/s] CSP速度上限 (開く・戻る区間)
+    limit_current: 3.0      # [A]     CSP電流上限
+    position_min: -3.14159  # [rad] -180 deg  角度指令の許可範囲 (外は拒否)
+    position_max: 3.14159   # [rad]  180 deg
+    torque_max: 7.0         # [Nm]    MIT指令の絶対上限 (t / p / c のすべてがこれ以下)
+    temperature_max: 70.0   # [degC]  超えたらトルク動作を中断
+
+    scissors:
+      open_angle: 1.39626   # [rad] 全開  80 deg
+      closed_angle: 2.87979 # [rad] 全閉 165 deg。閉方向は +
+      close_speed: 0.5      # [rad/s] 閉じる速度
+      kp: 20.0              # [Nm/rad]
+      kd: 0.5               # [Nm/(rad/s)]
+      tau_free: 0.8         # [Nm] 接触前のトルク上限。これで止まったら tau_cut まで上げて押す
+      tau_cut: 7.0          # [Nm] 切断時のトルク上限 (c の第1引数で上書き。torque_max 以下)
+      cut_speed: 0.1396     # [rad/s] 当たった後、目標をこの速さ (8 deg/s) でゆっくり進めて押す。
+                            #   切れて刃が急に進むと目標との差が縮み、トルクが下がる (切断判定)
+      stall_speed: 0.05     # [rad/s] 閉方向速度がこれ未満で「停止」
+      stall_lead_ratio: 0.8 # 目標の先行量が上限のこの割合以上で「押し負け」
+      contact_time: 0.1     # [s] 停止がこの時間続いたら接触と判定
+      start_grace: 0.2      # [s] 動き出し直後は接触判定しない
+      cut_hold_sec: 1.0     # [s] tau_cut で止まったままこの時間で失敗 (→開く)
+      overdrive: 0.29671    # [rad] 目標は全閉のこれ (17 deg) 奥より先へ進めない。tau_cut 時のたわみ (7 Nm で約14 deg) より大きく
+      # 切断判定: 当たったら tau_cut まで上げて押し、トルクが急に下がったら「切れた」
+      cut_kp: 100.0         # [Nm/rad] 押している間の位置ゲイン
+      cut_drop_torque: 1.35 # [Nm] 直近 cut_window の最大からこれ以上急に下がったら切れた
+      cut_jump: 0.02182     # [rad] かつそこから 1.25 deg 以上進んだら切れた
+                            #   (実測: 切断 1.65 Nm / 1.54 deg、切れない茎・空振りは最大 1.07 Nm / 0.95 deg)
+      cut_window: 0.08      # [s] 急低下を見る時間幅
+      cut_spike_speed: 0.6632 # [rad/s] または閉方向速度が 38 deg/s 以上跳ねたら切れた
+      cut_spike_speed_high: 0.4887 # [rad/s] ただし押す力が cut_spike_high_torque 以上なら 28 deg/s
+      cut_spike_high_torque: 5.0   # [Nm]
+                            #   (実測: 5 Nm 未満 切断 62〜119 / 切れない 最大 32 deg/s、
+                            #          5 Nm 以上 切断 36〜52 / 切れない 最大 21 deg/s)
+      cut_filter_sec: 0.02  # [s] 上限到達の判定に使うトルクのローパス
+      finish_sec: 0.3       # [s] 切れた後 tau_free で閉じきる時間
+      require_contact: true # 接触を検出しないまま全閉に届いたら失敗 (空振り・茎が逃げた)
+      range_margin: 0.349066 # [rad] 切断中、全開〜全閉 ± これ (20 deg) の外へ出たら中断 (キャリブレーションファイルの safety_margin が優先)
+      timeout: 8.0          # [s] タイムアウト = 全開〜全閉を close_speed で閉じる時間 + これ
+      open_after_cut: true  # 成功後に開くか (失敗時は常に開く)
