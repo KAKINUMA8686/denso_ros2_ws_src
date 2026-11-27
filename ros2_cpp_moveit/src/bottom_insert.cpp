@@ -17,7 +17,7 @@
 #include <tf2_ros/buffer.h>
 #include <tf2_ros/transform_listener.h>
 #include <tf2_geometry_msgs/tf2_geometry_msgs.hpp>
-#include <dynamixel_sdk/dynamixel_sdk.h>
+#include "dynamixel_cpp_control/gripper.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -30,34 +30,6 @@
 #include <string>
 #include <vector>
 
-namespace
-{
-constexpr int ADDR_TORQUE_ENABLE = 64;
-constexpr int ADDR_GOAL_POSITION = 116;
-constexpr int ADDR_OPERATING_MODE = 11;
-
-constexpr double PROTOCOL_VERSION = 2.0;
-constexpr int BAUDRATE = 1000000;
-
-constexpr int DXL_ID_1 = 1;
-constexpr int DXL_ID_10 = 10;
-
-void writeGoalPosition(
-  const rclcpp::Logger & logger,
-  dynamixel::PortHandler * portHandler,
-  dynamixel::PacketHandler * packetHandler,
-  const int id,
-  const int goal_position)
-{
-  packetHandler->write4ByteTxRx(
-    portHandler,
-    id,
-    ADDR_GOAL_POSITION,
-    goal_position);
-
-  RCLCPP_INFO(logger, "Dynamixel ID %d -> Move to %d", id, goal_position);
-}
-}  // namespace
 
 // /fruit_center（果実中心）と /fruit_direction（+Z軸 = 中心→花落ち部）を受け取り、
 // 花落ち部側から果実中心に向かって（ベクトルの逆方向に）差し込む。
@@ -72,7 +44,7 @@ public:
     center_topic_ = this->declare_parameter<std::string>("center_topic", "/fruit_center");
     direction_topic_ = this->declare_parameter<std::string>("direction_topic", "/fruit_direction");
     target_frame_ = this->declare_parameter<std::string>("target_frame", "base_link");
-    insert_distance_ = this->declare_parameter<double>("insert_distance", 0.10);
+    insert_distance_ = this->declare_parameter<double>("insert_distance", 0.15);
     eef_step_ = this->declare_parameter<double>("eef_step", 0.01);
     // ツール軸まわりの回転の候補刻み。板は 180° 対称なので [0°, 180°) を評価する
     roll_step_deg_ = this->declare_parameter<double>("roll_step_deg", 5.0);
@@ -92,12 +64,13 @@ public:
     // ---- 枝葉との接触回避 ----
     env_points_topic_ = this->declare_parameter<std::string>("env_points_topic", "/env_points");
     use_contact_avoidance_ = this->declare_parameter<bool>("use_contact_avoidance", true);
-    // ハンドの板（IK 先端リンク J7 の座標系）。2枚とも xz 平面に平行で、y = ±plate_gap/2 に並ぶ
-    plate_gap_ = this->declare_parameter<double>("plate_gap", 0.08);
-    plate_width_ = this->declare_parameter<double>("plate_width", 0.04);
-    plate_thickness_ = this->declare_parameter<double>("plate_thickness", 0.005);
-    plate_z_min_ = this->declare_parameter<double>("plate_z_min", 0.0);
-    plate_z_max_ = this->declare_parameter<double>("plate_z_max", 0.10);
+    // ハンドの板（IK 先端リンク J7 の座標系）。2枚とも xy 平面に平行な薄い板で、
+    // |x| ≤ plate_half_width、plate_y_inner ≤ |y| ≤ plate_y_outer に並ぶ。
+    // z 方向の厚みは考えず、前面 (J6 から plate_z_from_j6) だけを見る
+    plate_half_width_ = this->declare_parameter<double>("plate_half_width", 0.061);
+    plate_y_inner_ = this->declare_parameter<double>("plate_y_inner", 0.0576);
+    plate_y_outer_ = this->declare_parameter<double>("plate_y_outer", 0.07787);
+    plate_z_from_j6_ = this->declare_parameter<double>("plate_z_from_j6", 0.255);
     contact_margin_ = this->declare_parameter<double>("contact_margin", 0.01);
     // 果実中心からこの距離以内の点は把持対象の果実とみなし、障害物に数えない
     fruit_exclude_radius_ = this->declare_parameter<double>("fruit_exclude_radius", 0.05);
@@ -107,8 +80,9 @@ public:
     max_contact_points_ = this->declare_parameter<int>("max_contact_points", -1);
     // true なら角度の選択と経路の確認だけ行い、アームは動かさない
     dry_run_ = this->declare_parameter<bool>("dry_run", false);
-    // 表示用: 手先（IK 先端）からフランジまでの距離
-    hand_length_ = this->declare_parameter<double>("hand_length", 0.212);
+    // 板の位置 (plate_z_from_j6) の基準にするフランジのリンク。
+    // 手先 (IK 先端) までの距離 hand_length はロボットモデル (xacro の joint_7) から読む
+    flange_link_ = this->declare_parameter<std::string>("flange_link", "J6");
     marker_topic_ = this->declare_parameter<std::string>(
       "marker_topic", "/bottom_insert/contact_markers");
 
@@ -137,19 +111,19 @@ public:
     marker_pub_ = this->create_publisher<visualization_msgs::msg::MarkerArray>(marker_topic_, 1);
 
     // シミュレーションでは false にして、実機のグリッパーに触らないようにする
-    if (this->declare_parameter<bool>("use_dynamixel", true)) {
-      initDynamixels();
+    use_dynamixel_ = this->declare_parameter<bool>("use_dynamixel", true);
+    // グリッパのキャリブレーション (dynamixel_angle_cli の co / cc / cal で作る)。空なら ~/.ros/gripper_calibration.yaml
+    gripper_calibration_file_ = this->declare_parameter<std::string>("gripper_calibration_file", "");
+    // 把持できなかったとき、ハンドを開いてアプローチ位置まで戻るか (false ならその場で止まる)
+    retract_on_grasp_fail_ = this->declare_parameter<bool>("retract_on_grasp_fail", true);
+    if (use_dynamixel_) {
+      initGripper();
     }
 
     RCLCPP_INFO(this->get_logger(), "bottom_insert node created.");
   }
 
-  ~BottomInsert()
-  {
-    if (portHandler_ != nullptr) {
-      portHandler_->closePort();
-    }
-  }
+  ~BottomInsert() = default;  // gripper_ の破棄でポートを閉じる (トルクはONのまま)
 
   void initMoveGroup()
   {
@@ -162,6 +136,7 @@ public:
       ->getSolverInstance()->getTipFrame();
     RCLCPP_INFO(this->get_logger(), "Plate geometry is defined in the IK tip frame: %s",
                 tip_frame_.c_str());
+    loadHandLength();
 
     // ハンドの板を手先に追従するマーカーとして常に出す
     hand_marker_timer_ = this->create_wall_timer(
@@ -229,10 +204,11 @@ public:
 
     sensor_msgs::msg::PointCloud2::SharedPtr cloud_msg;
     if (use_contact_avoidance_) {
+      // 同じ stamp で出し直された点群（env_points の publish_on_mask）があれば新しい方を使う
       const auto it = std::find_if(
-        env_clouds_.begin(), env_clouds_.end(),
+        env_clouds_.rbegin(), env_clouds_.rend(),
         [&](const auto & c) {return rclcpp::Time(c->header.stamp) == stamp;});
-      if (it == env_clouds_.end()) {
+      if (it == env_clouds_.rend()) {
         return;
       }
       cloud_msg = *it;
@@ -356,6 +332,25 @@ public:
       return;
     }
 
+    // 差し込む前にハンドを全開にする。グリッパがつながっていなければ警告だけ出して、
+    // 開閉と把持判定をとばしてアームだけ動かす
+    if (use_dynamixel_ && !gripper_) {
+      initGripper();  // 起動後につないだ場合のために再接続を試す
+    }
+    const bool have_gripper = use_dynamixel_ && gripper_;
+    if (use_dynamixel_ && !have_gripper) {
+      RCLCPP_WARN(this->get_logger(),
+        "Gripper is not connected. Move the arm without opening / grasping.");
+    }
+    if (have_gripper) {
+      std::string msg;
+      if (!gripper_->open(&msg)) {
+        RCLCPP_ERROR(this->get_logger(), "Gripper open failed (%s). Abort.", msg.c_str());
+        return;
+      }
+      RCLCPP_INFO(this->get_logger(), "Gripper opened (%s)", msg.c_str());
+    }
+
     RCLCPP_INFO(
       this->get_logger(),
       "Stage 1: approach to (%.3f, %.3f, %.3f)",
@@ -373,16 +368,50 @@ public:
       return;
     }
 
-    moveDynamixelsAfterArmMotion();
-
-    RCLCPP_INFO(
-      this->get_logger(),
-      "Stage 3: retract from (%.3f, %.3f, %.3f) to (%.3f, %.3f, %.3f)",
-      target.x(), target.y(), target.z(),
-      approach.x(), approach.y(), approach.z());
-    if (!executeToolAxisPath(target, approach, insert_dir, roll, "retract to approach")) {
+    // 把持して判定する。成功したらその場で止まる (引き抜きはしない)
+    if (!have_gripper) {
+      RCLCPP_WARN(this->get_logger(), "No gripper: skip grasping. Stay at the target.");
       return;
     }
+    if (!graspFruit()) {
+      if (!retract_on_grasp_fail_) {
+        RCLCPP_WARN(this->get_logger(), "Grasp failed. Stop here (retract_on_grasp_fail = false).");
+        return;
+      }
+      std::string msg;
+      if (!gripper_->open(&msg)) {
+        // 開けないまま引くと果実や枝を引っ張るので、その場で止まる
+        RCLCPP_ERROR(this->get_logger(), "Gripper open failed (%s). Stop here.", msg.c_str());
+        return;
+      }
+      RCLCPP_WARN(this->get_logger(), "Grasp failed. Gripper opened, retracting without the fruit.");
+      executeToolAxisPath(target, approach, insert_dir, roll, "retract after grasp failure");
+      return;
+    }
+
+    // 把持したあとの引き抜き (Stage 3) は行わない。ハンドを閉じた位置で止まる
+    RCLCPP_INFO(this->get_logger(), "Grasp done. Stay at the target (no retract).");
+  }
+
+  // 把持して判定する。GRASPED なら true
+  bool graspFruit()
+  {
+    const auto r = gripper_->grip();
+    const auto & c = gripper_->config();
+    const char * outcome = dynamixel_cpp_control::to_string(r.outcome);
+    if (r.grasped()) {
+      RCLCPP_INFO(this->get_logger(),
+        "Grasp: %s (stop %d, %d ticks before closed %d, current %d / goal %d)",
+        outcome, r.position, r.to_closed, c.closed_position, r.current, r.goal_current);
+      return true;
+    }
+    const std::string detail = r.message.empty() ? "" : "[" + r.message + "] ";
+    const std::string hw = dynamixel_cpp_control::hw_error_string(r.hw_error);
+    RCLCPP_WARN(this->get_logger(),
+      "Grasp: %s %s(stop %d, %d ticks before closed %d, current %d / goal %d, hw_error %s)",
+      outcome, detail.c_str(), r.position, r.to_closed, c.closed_position, r.current,
+      r.goal_current, hw.c_str());
+    return false;
   }
 
   bool moveToState(const moveit::core::RobotState & goal_state, const std::string & action)
@@ -475,14 +504,16 @@ private:
   }
 
   // target に置いたツール座標系での点 local が、approach → target の差し込み中に
-  // どちらかの板が通る空間（＋余裕）に入るか
+  // どちらかの板の前面が通る空間（＋余裕）に入るか。
+  // 前面は z = plateZ() の xy 平面上の長方形なので、通る空間は z 方向に insert_distance 伸ばした直方体
   bool inSweptPlates(const tf2::Vector3 & local) const
   {
     const double m = contact_margin_;
-    return local.z() >= plate_z_min_ - insert_distance_ - m &&
-           local.z() <= plate_z_max_ + m &&
-           std::abs(local.x()) <= plate_width_ / 2.0 + m &&
-           std::abs(std::abs(local.y()) - plate_gap_ / 2.0) <= plate_thickness_ / 2.0 + m;
+    const double ay = std::abs(local.y());
+    return local.z() >= plateZ() - insert_distance_ - m &&
+           local.z() <= plateZ() + m &&
+           std::abs(local.x()) <= plate_half_width_ + m &&
+           ay >= plate_y_inner_ - m && ay <= plate_y_outer_ + m;
   }
 
   // [0, π) の各角度で板が通る空間に入る点を数え、コストの小さい順に返す
@@ -534,6 +565,42 @@ private:
   }
 
   // 選んだ角度で板が通る空間と、そこに入る点を RViz に出す
+  static constexpr double kPlateDisplayThickness = 0.003;  // [m] 表示用の板の厚み
+
+  // 板の前面の z（IK 先端 J7 の座標系）。J7 は J6 から hand_length 先
+  double plateZ() const {return plate_z_from_j6_ - hand_length_;}
+
+  // フランジ (J6) から IK 先端 (J7) までの距離をロボットモデルから読む。
+  // 板は J6 の z 軸上にある前提なので、J7 の z 軸が J6 と平行でなければ警告する
+  void loadHandLength()
+  {
+    moveit::core::RobotState state(move_group_->getRobotModel());
+    state.setToDefaultValues();
+    state.update();
+    if (!state.getRobotModel()->hasLinkModel(flange_link_)) {
+      RCLCPP_ERROR(this->get_logger(), "flange_link %s is not in the robot model. hand_length = %.3f",
+                   flange_link_.c_str(), hand_length_);
+      return;
+    }
+    const Eigen::Isometry3d flange_to_tip =
+      state.getGlobalLinkTransform(flange_link_).inverse() * state.getGlobalLinkTransform(tip_frame_);
+    const Eigen::Vector3d t = flange_to_tip.translation();
+    hand_length_ = t.z();
+    if (std::hypot(t.x(), t.y()) > 1e-4 ||
+      !flange_to_tip.rotation().isApprox(Eigen::Matrix3d::Identity(), 1e-6))
+    {
+      RCLCPP_WARN(this->get_logger(),
+                  "%s -> %s is not a pure z offset (xyz %.4f %.4f %.4f). Only z is used for plates.",
+                  flange_link_.c_str(), tip_frame_.c_str(), t.x(), t.y(), t.z());
+    }
+    RCLCPP_INFO(this->get_logger(),
+                "hand_length (%s -> %s) = %.4f m from the robot model. Plate front: %.4f m from %s, "
+                "%.4f m in %s",
+                flange_link_.c_str(), tip_frame_.c_str(), hand_length_, plate_z_from_j6_,
+                flange_link_.c_str(), plateZ(), tip_frame_.c_str());
+  }
+  double plateYCenter() const {return (plate_y_inner_ + plate_y_outer_) / 2.0;}
+
   // 手先（IK 先端）座標系に固定したハンドの板
   visualization_msgs::msg::MarkerArray handPlateMarkers() const
   {
@@ -546,12 +613,13 @@ private:
       plate.type = visualization_msgs::msg::Marker::CUBE;
       plate.action = visualization_msgs::msg::Marker::ADD;
       plate.frame_locked = true;
-      plate.pose.position.y = (side == 0 ? 1.0 : -1.0) * plate_gap_ / 2.0;
-      plate.pose.position.z = (plate_z_min_ + plate_z_max_) / 2.0;
+      // 厚みは判定に使わない。表示だけ前面から kPlateDisplayThickness 奥に描く
+      plate.pose.position.y = (side == 0 ? 1.0 : -1.0) * plateYCenter();
+      plate.pose.position.z = plateZ() - kPlateDisplayThickness / 2.0;
       plate.pose.orientation.w = 1.0;
-      plate.scale.x = plate_width_;
-      plate.scale.y = plate_thickness_;
-      plate.scale.z = plate_z_max_ - plate_z_min_;
+      plate.scale.x = 2.0 * plate_half_width_;
+      plate.scale.y = plate_y_outer_ - plate_y_inner_;
+      plate.scale.z = kPlateDisplayThickness;
       plate.color.r = 0.0f;
       plate.color.g = 0.9f;
       plate.color.b = 0.9f;
@@ -559,7 +627,7 @@ private:
       markers.markers.push_back(plate);
     }
 
-    // URDF に無いハンド本体（フランジから板の根元まで）。手先から hand_length 手前がフランジ
+    // URDF に無いハンド本体（フランジから板の裏まで。表示のみ）。手先から hand_length 手前がフランジ
     visualization_msgs::msg::Marker body;
     body.header.frame_id = tip_frame_;
     body.ns = "hand_body";
@@ -567,11 +635,12 @@ private:
     body.type = visualization_msgs::msg::Marker::CUBE;
     body.action = visualization_msgs::msg::Marker::ADD;
     body.frame_locked = true;
-    body.pose.position.z = (plate_z_min_ - hand_length_) / 2.0;
+    const double body_end = plateZ() - kPlateDisplayThickness;
+    body.pose.position.z = (body_end - hand_length_) / 2.0;
     body.pose.orientation.w = 1.0;
-    body.scale.x = plate_width_;
-    body.scale.y = plate_gap_ + plate_thickness_;
-    body.scale.z = std::max(0.001, plate_z_min_ + hand_length_);
+    body.scale.x = 2.0 * plate_half_width_;
+    body.scale.y = 2.0 * plate_y_outer_;
+    body.scale.z = std::max(0.001, body_end + hand_length_);
     body.color.r = 0.0f;
     body.color.g = 0.6f;
     body.color.b = 0.6f;
@@ -591,10 +660,10 @@ private:
     const auto stamp = this->now();
 
     visualization_msgs::msg::MarkerArray markers;
-    const double z_lo = plate_z_min_ - insert_distance_;
-    const double z_hi = plate_z_max_;
+    const double z_lo = plateZ() - insert_distance_;
+    const double z_hi = plateZ();
     for (int side = 0; side < 2; ++side) {
-      const double y = (side == 0 ? 1.0 : -1.0) * plate_gap_ / 2.0;
+      const double y = (side == 0 ? 1.0 : -1.0) * plateYCenter();
       const tf2::Vector3 c = target + rot * tf2::Vector3(0.0, y, (z_lo + z_hi) / 2.0);
 
       visualization_msgs::msg::Marker box;
@@ -608,8 +677,8 @@ private:
       box.pose.position.y = c.y();
       box.pose.position.z = c.z();
       box.pose.orientation = tf2::toMsg(q);
-      box.scale.x = plate_width_;
-      box.scale.y = plate_thickness_;
+      box.scale.x = 2.0 * plate_half_width_;
+      box.scale.y = plate_y_outer_ - plate_y_inner_;
       box.scale.z = z_hi - z_lo;
       box.color.r = 0.2f;
       box.color.g = 0.6f;
@@ -873,76 +942,27 @@ private:
     return true;
   }
 
-  void initDynamixels()
+  void initGripper()
   {
-    const std::vector<std::string> candidate_ports = {
-      "/dev/ttyUSB1",
-      "/dev/ttyUSB0"
-    };
-
-    packetHandler_ = dynamixel::PacketHandler::getPacketHandler(PROTOCOL_VERSION);
-
-    bool connected = false;
-
-    for (const auto & port_name : candidate_ports)
-    {
-      portHandler_ = dynamixel::PortHandler::getPortHandler(port_name.c_str());
-
-      if (!portHandler_->openPort()) {
-        RCLCPP_WARN(this->get_logger(),
-                    "Failed to open %s",
-                    port_name.c_str());
-        continue;
-      }
-
-      if (!portHandler_->setBaudRate(BAUDRATE)) {
-        RCLCPP_WARN(this->get_logger(),
-                    "Failed to set baudrate on %s",
-                    port_name.c_str());
-        portHandler_->closePort();
-        continue;
-      }
-
-      RCLCPP_INFO(this->get_logger(),
-                  "Connected to Dynamixel on %s",
-                  port_name.c_str());
-
-      connected = true;
-      break;
-    }
-
-    if (!connected) {
-      RCLCPP_ERROR(this->get_logger(),
-                  "Could not open either /dev/ttyUSB0 or /dev/ttyUSB1");
-      portHandler_ = nullptr;
+    const std::string path = gripper_calibration_file_.empty() ?
+      dynamixel_cpp_control::default_gripper_calibration_path() : gripper_calibration_file_;
+    std::string err;
+    auto cfg = dynamixel_cpp_control::load_gripper_config(path, &err);
+    if (!err.empty() || !cfg.calibrated()) {
+      const std::string why = err.empty() ? path + " に全開・全閉がありません" : err;
+      RCLCPP_WARN(this->get_logger(), "Gripper calibration is not available: %s", why.c_str());
       return;
     }
-
-    for (const auto id : {DXL_ID_1, DXL_ID_10}) {
-      packetHandler_->write1ByteTxRx(portHandler_, id,
-                                    ADDR_OPERATING_MODE, 3);
-      packetHandler_->write1ByteTxRx(portHandler_, id,
-                                    ADDR_TORQUE_ENABLE, 1);
-
-      RCLCPP_INFO(this->get_logger(),
-                  "Initialized Dynamixel ID %d",
-                  id);
-    }
-  }
-
-  void moveDynamixelsAfterArmMotion()
-  {
-    if (portHandler_ == nullptr) {
-      RCLCPP_WARN(this->get_logger(), "Dynamixel port is not ready.");
+    auto gripper = std::make_unique<dynamixel_cpp_control::Gripper>(cfg);
+    if (!gripper->connect(&err)) {
+      RCLCPP_WARN(this->get_logger(), "Gripper is not connected: %s", err.c_str());
       return;
     }
-
-    const int id10_goal_position = 1750;
-    const int id1_goal_position = 1810;
-
-    writeGoalPosition(this->get_logger(), portHandler_, packetHandler_, DXL_ID_10, id10_goal_position);
-    rclcpp::sleep_for(std::chrono::seconds(1));
-    writeGoalPosition(this->get_logger(), portHandler_, packetHandler_, DXL_ID_1, id1_goal_position);
+    RCLCPP_INFO(this->get_logger(),
+      "Gripper (ID %d) on %s: open %d, closed %d, grip_current %d (calibrated %s)",
+      cfg.id, gripper->port_name().c_str(), cfg.open_position, cfg.closed_position,
+      cfg.grip_current, cfg.calibrated_at.c_str());
+    gripper_ = std::move(gripper);
   }
 
   rclcpp::CallbackGroup::SharedPtr target_callback_group_;
@@ -958,8 +978,10 @@ private:
   std::shared_ptr<tf2_ros::Buffer> tf_buffer_;
   std::shared_ptr<tf2_ros::TransformListener> tf_listener_;
   std::shared_ptr<moveit::planning_interface::MoveGroupInterface> move_group_;
-  dynamixel::PortHandler * portHandler_ = nullptr;
-  dynamixel::PacketHandler * packetHandler_ = nullptr;
+  std::unique_ptr<dynamixel_cpp_control::Gripper> gripper_;
+  bool use_dynamixel_{true};
+  std::string gripper_calibration_file_;
+  bool retract_on_grasp_fail_{true};
   std::string center_topic_;
   std::string direction_topic_;
   std::string target_frame_;
@@ -977,18 +999,18 @@ private:
   double acceleration_scaling_;
   std::string env_points_topic_;
   bool use_contact_avoidance_;
-  double plate_gap_;
-  double plate_width_;
-  double plate_thickness_;
-  double plate_z_min_;
-  double plate_z_max_;
+  double plate_half_width_;
+  double plate_y_inner_;
+  double plate_y_outer_;
+  double plate_z_from_j6_;
   double contact_margin_;
   double fruit_exclude_radius_;
   double cost_smoothing_deg_;
   int max_contact_points_;
   bool dry_run_;
   std::string marker_topic_;
-  double hand_length_;
+  std::string flange_link_;
+  double hand_length_{0.205};  // loadHandLength() でロボットモデルの値に置き換える
 };
 
 int main(int argc, char** argv)

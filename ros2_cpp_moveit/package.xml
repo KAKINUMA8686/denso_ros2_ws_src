@@ -21,6 +21,10 @@
   <depend>visualization_msgs</depend>
   <depend>moveit_core</depend>
   <depend>moveit_kinematics</depend>
+  <depend>dynamixel_cpp_control</depend>
+  <depend>rclcpp_action</depend>
+  <depend>std_srvs</depend>
+  <depend>rs00_motor_control</depend>
 
 
 

@@ -1,0 +1,33 @@
+# sub_and_execute_harvest のパラメータ（ハンド真上向きで果実の真下から鉛直上向きに差し込む。角度は IK 解が現在姿勢に近い向き。/fruit_direction は使わない）
+# 使い方: ros2 run ros2_cpp_moveit sub_and_execute_harvest --ros-args \
+#           --params-file $(ros2 pkg prefix ros2_cpp_moveit)/share/ros2_cpp_moveit/config/sub_and_execute_harvest.yaml
+sub_and_execute_harvest:
+  ros__parameters:
+    # ---- ハンドの板（表示用）----
+    # 座標系は IK 先端リンク J7。J6→J7 の距離 hand_length はロボットモデル (xacro の joint_7) から読む。原点が果実中心に合わせられ、
+    # +z が差し込み方向。2枚の板は xy 平面に平行で、z 方向の厚みは考えず前面だけを見る
+    plate_half_width: 0.061    # 板の幅: |x| ≤ これ [m]
+    plate_y_inner: 0.0576      # 板の厚み方向: plate_y_inner ≤ |y| ≤ plate_y_outer [m]
+    plate_y_outer: 0.07787
+    plate_z_from_j6: 0.255     # 板の前面の位置（J6 基準）[m]。今の xacro (J7 = J6 + 0.205) では J7 基準 0.050
+
+    roll_step_deg: 5.0           # 回転角の候補刻み [deg]
+    dry_run: false               # true なら角度選択と経路確認のみで動かさない
+
+    # ---- 収穫ハンド (sub_and_execute_harvest / bottom_insert_harvest 共通) ----
+    # 差し込み → 把持 → はさみで切断 (rs00_angle_cli の c と同じ)。引き抜きはしない。把持できなければ切らない
+    # シミュレーションでは両方 false にして、実機のグリッパー（Dynamixel）・はさみ（RS00）に触らない
+    use_dynamixel: true
+    use_scissors: true           # true なら rs00_scissors_node を先に起動しておく (rs00_scissors.launch.py)
+    # グリッパのキャリブレーション (全開・全閉・把持電流)。dynamixel_angle_cli の co / cc / cal で作る。
+    # 空なら ~/.ros/gripper_calibration.yaml
+    gripper_calibration_file: ""
+    cut_action: /scissors/cut
+    scissors_open_service: /scissors/open
+    cut_result_timeout: 30.0     # [s] 切断結果を待つ上限
+
+    # ---- 差し込み経路 ----
+    max_joint_step: 0.5              # 1ステップで許す関節角変化 [rad]
+    # 上を超えても、その間の手先のずれがこの範囲なら許す（手首特異姿勢での j4/j6 の入れ替わり対策）
+    path_position_tolerance: 0.005   # [m]
+    path_angle_tolerance_deg: 5.0    # [deg]
