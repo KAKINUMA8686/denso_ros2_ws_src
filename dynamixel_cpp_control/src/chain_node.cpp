@@ -92,8 +92,8 @@ private:
         int goal_position = 0;
 
         if (id == 1) {
-          // ID 1: range between 1240 and 1840
-          goal_position = toggle_ ? 1240 : 1840;
+          // ID 1: range between 1300 and 1900
+          goal_position = toggle_ ? 1300 : 1600;
         } else if (id == 10) {
           // ID 10: small motion between 1810 and 2500
           goal_position = toggle_ ? 1750 : 2550;
