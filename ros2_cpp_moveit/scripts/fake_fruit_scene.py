@@ -2,7 +2,7 @@
 # bottom_insert のシミュレーション確認用。疑似的な果実と枝葉を publish する。
 #   /fruit_center      (PointStamped)  果実中心
 #   /fruit_direction   (PoseStamped)   +Z 軸 = 中心→花落ち部
-#   /env_points        (PointCloud2)   枝葉の点群
+#   /env_points        (PointCloud2)   枝葉の点群 (x, y, z, other_fruit)。other_fruit = 1 は他の果実の点
 #   /fake_scene/markers (MarkerArray)  RViz 表示用の果実
 # 3つのトピックは同じ header.stamp で出す（bottom_insert はこれで組を揃える）
 #
@@ -53,15 +53,19 @@ class FakeFruitScene(Node):
         # 0 なら1回だけ出す。正ならこの周期 [s] で出し続ける
         self.period = self.declare_parameter('period', 0.0).value
         # 'default': いろいろな向きの枝葉 / 'diagonal': 差し込み方向から見て branch_angle_deg に傾いた枝が並ぶ
+        # 'other_fruit': 隣に他の果実があり、果実を避けると小枝に当たる（他の果実の優先回避の確認用）
         self.scene = self.declare_parameter('scene', 'default').value
         self.branch_angle = np.deg2rad(self.declare_parameter('branch_angle_deg', 45.0).value)
+        # false なら他の果実の点も other_fruit = 0（枝葉扱い）で出す。今までの動作との比較用
+        self.label_other_fruit = self.declare_parameter('label_other_fruit', True).value
+        self.other_centers = []
 
         self.center_pub = self.create_publisher(PointStamped, '/fruit_center', 1)
         self.direction_pub = self.create_publisher(PoseStamped, '/fruit_direction', 1)
         self.env_pub = self.create_publisher(PointCloud2, '/env_points', 5)
         self.marker_pub = self.create_publisher(MarkerArray, '/fake_scene/markers', 1)
 
-        self.points = self.make_obstacles()
+        self.points, self.labels = self.make_obstacles()
         self.published = False
         self.timer = self.create_timer(0.5, self.on_timer)
 
@@ -108,7 +112,29 @@ class FakeFruitScene(Node):
             # 枝と同じ向きに広がる葉
             parts.append(leaf(c - 0.06 * d + 0.10 * n + 0.08 * w, n, 0.035, 250))
             parts.append(leaf(c - 0.04 * d - 0.10 * n - 0.10 * w, n, 0.035, 250))
-            return np.vstack(parts).astype(np.float32)
+            points = np.vstack(parts).astype(np.float32)
+            return points, np.zeros(len(points), np.float32)
+
+        if self.scene == 'other_fruit':
+            # 隣の果実: 中心が u 方向に 9cm、少し手前。カメラ（-d 側）から見える半球の表面だけを点にする。
+            # 板の向き (J7 の y 軸) を u に合わせると板がこの果実に当たる
+            other_c = c + 0.09 * u - 0.025 * d
+            self.other_centers = [other_c]
+            r = self.fruit_radius
+            dirs = rng.normal(size=(600, 3))
+            dirs /= np.linalg.norm(dirs, axis=1, keepdims=True)
+            dirs = dirs[dirs @ d < 0.2][:250]
+            fruit_pts = other_c + r * dirs
+            # 果実の上下 (v 方向に ±7.8cm) を差し込み方向に沿って伸びる小枝。
+            # 板の向きを v に合わせると板が小枝に当たる。点数は果実より多い
+            twigs = [branch(c - 0.10 * d + side * 0.078 * v, c - 0.03 * d + side * 0.078 * v,
+                            0.004, 300) for side in (1.0, -1.0)]
+            branch_pts = np.vstack(twigs)
+            points = np.vstack([branch_pts, fruit_pts]).astype(np.float32)
+            labels = np.concatenate([np.zeros(len(branch_pts)), np.ones(len(fruit_pts))])
+            if not self.label_other_fruit:
+                labels[:] = 0.0
+            return points, labels.astype(np.float32)
 
         # 板が通るのは果実の手前（-d 側、花落ち部側）なので、主にそこへ置く
         parts = [
@@ -122,7 +148,8 @@ class FakeFruitScene(Node):
             leaf(c + 0.00 * d + 0.07 * u - 0.02 * v, u + 0.5 * v, 0.03, 200),
             leaf(c + 0.10 * d - 0.05 * u + 0.08 * v, v, 0.03, 200),
         ]
-        return np.vstack(parts).astype(np.float32)
+        points = np.vstack(parts).astype(np.float32)
+        return points, np.zeros(len(points), np.float32)
 
     def on_timer(self):
         now = self.get_clock().now()
@@ -163,12 +190,13 @@ class FakeFruitScene(Node):
             PointField(name='x', offset=0, datatype=PointField.FLOAT32, count=1),
             PointField(name='y', offset=4, datatype=PointField.FLOAT32, count=1),
             PointField(name='z', offset=8, datatype=PointField.FLOAT32, count=1),
+            PointField(name='other_fruit', offset=12, datatype=PointField.FLOAT32, count=1),
         ]
         cloud.is_bigendian = False
-        cloud.point_step = 12
+        cloud.point_step = 16
         cloud.row_step = cloud.point_step * cloud.width
         cloud.is_dense = True
-        cloud.data = self.points.tobytes()
+        cloud.data = np.column_stack((self.points, self.labels)).astype(np.float32).tobytes()
 
         # 点群を先に出し、bottom_insert が center/direction を受けた時点で揃っているようにする
         self.env_pub.publish(cloud)
@@ -177,7 +205,8 @@ class FakeFruitScene(Node):
         self.marker_pub.publish(self.make_markers(center.header))
         self.get_logger().info(
             f'Published fruit at {self.center.round(3).tolist()}, '
-            f'bottom dir {self.bottom_dir.round(3).tolist()}, {cloud.width} obstacle points')
+            f'bottom dir {self.bottom_dir.round(3).tolist()}, {cloud.width} obstacle points '
+            f'({int(self.labels.sum())} labeled as other fruit)')
 
     def make_markers(self, header):
         fruit = Marker()
@@ -203,7 +232,19 @@ class FakeFruitScene(Node):
             arrow.points.append(pt)
         arrow.scale.x, arrow.scale.y, arrow.scale.z = 0.006, 0.012, 0.015
         arrow.color.r, arrow.color.g, arrow.color.b, arrow.color.a = 1.0, 1.0, 0.0, 1.0
-        return MarkerArray(markers=[fruit, arrow])
+        markers = [fruit, arrow]
+        for i, oc in enumerate(self.other_centers):
+            other = Marker()
+            other.header = header
+            other.ns = 'other_fruit'
+            other.id = i
+            other.type = Marker.SPHERE
+            other.pose.position.x, other.pose.position.y, other.pose.position.z = map(float, oc)
+            other.pose.orientation.w = 1.0
+            other.scale.x = other.scale.y = other.scale.z = 2.0 * self.fruit_radius
+            other.color.r, other.color.g, other.color.b, other.color.a = 0.8, 0.1, 0.8, 0.6
+            markers.append(other)
+        return MarkerArray(markers=markers)
 
 
 def main():

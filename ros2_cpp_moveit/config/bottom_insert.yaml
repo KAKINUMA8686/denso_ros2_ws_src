@@ -16,6 +16,7 @@ bottom_insert:
     env_points_topic: /env_points
     contact_margin: 0.01         # 板の周りにとる余裕 [m]（上の板寸法の外側に足す）
     fruit_exclude_radius: 0.05   # 果実中心からこの距離以内の点は数えない [m]
+    other_fruit_weight: 10.0     # 他の果実の点1つを枝葉の何点分と数えるか。付近に他の果実があれば優先して避け、なければ今まで通り
     roll_step_deg: 5.0           # 回転角の評価刻み [deg]
     cost_smoothing_deg: 15.0     # 隣り合う角度のコストを平均する幅 [deg]
     max_contact_points: -1       # 最小コストがこれを超えたら中止（負なら無効）

@@ -74,6 +74,9 @@ public:
     contact_margin_ = this->declare_parameter<double>("contact_margin", 0.01);
     // 果実中心からこの距離以内の点は把持対象の果実とみなし、障害物に数えない
     fruit_exclude_radius_ = this->declare_parameter<double>("fruit_exclude_radius", 0.05);
+    // 他の果実の点（点群の other_fruit フィールドが 1）は、枝葉の点の何点分として数えるか。
+    // 付近に他の果実があればそれを優先して避ける。なければ枝葉の点だけで今まで通り選ぶ
+    other_fruit_weight_ = this->declare_parameter<double>("other_fruit_weight", 10.0);
     // 点群のノイズ対策として、この幅で隣り合う角度のコストを平均する
     cost_smoothing_deg_ = this->declare_parameter<double>("cost_smoothing_deg", 15.0);
     // 最小コストでもこの点数を超えるなら実行しない。負なら無効
@@ -226,7 +229,8 @@ public:
     }
 
     std::vector<tf2::Vector3> obstacles;
-    if (cloud_msg && !cloudToTargetFrame(*cloud_msg, obstacles)) {
+    std::vector<tf2::Vector3> fruit_obstacles;
+    if (cloud_msg && !cloudToTargetFrame(*cloud_msg, obstacles, fruit_obstacles)) {
       return;
     }
 
@@ -236,12 +240,13 @@ public:
                 center.x, center.y, center.z,
                 bottom_dir.x(), bottom_dir.y(), bottom_dir.z());
 
-    planAndExecute(center, bottom_dir, obstacles);
+    planAndExecute(center, bottom_dir, obstacles, fruit_obstacles);
   }
 
   void planAndExecute(
     const geometry_msgs::msg::Point & center, const tf2::Vector3 & bottom_dir,
-    const std::vector<tf2::Vector3> & obstacles)
+    const std::vector<tf2::Vector3> & obstacles,
+    const std::vector<tf2::Vector3> & fruit_obstacles)
   {
     // 進行方向は花落ち部ベクトルの逆向き。ツール +Z をこの向きに合わせる（ツール軸まわりは自由）
     const tf2::Vector3 insert_dir = -bottom_dir;
@@ -257,7 +262,7 @@ public:
     }
 
     // ツール軸まわりの各角度について、板が通る空間に入る枝葉の点を数える
-    const auto roll_costs = evaluateRollCosts(target, insert_dir, obstacles);
+    const auto roll_costs = evaluateRollCosts(target, insert_dir, obstacles, fruit_obstacles);
 
     // アプローチ点の IK 解を現在姿勢とランダムな初期値から集める
     std::vector<moveit::core::RobotState> seeds{*current_state};
@@ -316,10 +321,11 @@ public:
     const double roll = chosen->roll;
 
     RCLCPP_INFO(this->get_logger(),
-                "Selected roll %.1f deg: contact points %d (smoothed %.1f), j6 = %.1f deg",
-                roll * 180.0 / M_PI, chosen_cost->raw, chosen_cost->smoothed,
+                "Selected roll %.1f deg: contact points %d (other fruit %d, weighted smoothed %.1f), "
+                "j6 = %.1f deg",
+                roll * 180.0 / M_PI, chosen_cost->raw, chosen_cost->fruit, chosen_cost->smoothed,
                 approach_state->getVariablePosition(jmg->getVariableNames().back()) * 180.0 / M_PI);
-    publishContactMarkers(target, insert_dir, roll, chosen_cost->raw, obstacles);
+    publishContactMarkers(target, insert_dir, roll, *chosen_cost, obstacles, fruit_obstacles);
 
     if (max_contact_points_ >= 0 && chosen_cost->raw > max_contact_points_) {
       RCLCPP_WARN(this->get_logger(),
@@ -465,8 +471,9 @@ private:
   struct RollCost
   {
     double roll;      // [0, π)
-    int raw;          // 板が通る空間に入る点の数
-    double smoothed;  // 隣り合う角度で平均したもの
+    int raw;          // 板が通る空間に入る点の数（枝葉 + 他の果実）
+    int fruit;        // そのうち他の果実の点の数
+    double smoothed;  // 他の果実の点に other_fruit_weight をかけ、隣り合う角度で平均したもの
   };
 
   struct ToolAxisCandidate
@@ -475,9 +482,11 @@ private:
     moveit::core::RobotStatePtr state;
   };
 
-  // 点群を target_frame_ の点の列に変換する
+  // 点群を target_frame_ の点の列に変換する。other_fruit フィールドが 0.5 を超える点は
+  // 他の果実として fruit_points_out に分ける（フィールドがなければ全て points_out）
   bool cloudToTargetFrame(
-    const sensor_msgs::msg::PointCloud2 & cloud, std::vector<tf2::Vector3> & points_out)
+    const sensor_msgs::msg::PointCloud2 & cloud, std::vector<tf2::Vector3> & points_out,
+    std::vector<tf2::Vector3> & fruit_points_out)
   {
     tf2::Transform transform;
     try {
@@ -491,14 +500,33 @@ private:
     }
 
     points_out.clear();
+    fruit_points_out.clear();
     points_out.reserve(static_cast<size_t>(cloud.width) * cloud.height);
+    const bool has_label = std::any_of(
+      cloud.fields.begin(), cloud.fields.end(),
+      [](const sensor_msgs::msg::PointField & f) {
+        return f.name == "other_fruit" && f.datatype == sensor_msgs::msg::PointField::FLOAT32;
+      });
+    std::optional<sensor_msgs::PointCloud2ConstIterator<float>> it_label;
+    if (has_label) {
+      it_label.emplace(cloud, "other_fruit");
+    }
     sensor_msgs::PointCloud2ConstIterator<float> it_x(cloud, "x");
     sensor_msgs::PointCloud2ConstIterator<float> it_y(cloud, "y");
     sensor_msgs::PointCloud2ConstIterator<float> it_z(cloud, "z");
     for (; it_x != it_x.end(); ++it_x, ++it_y, ++it_z) {
-      if (std::isfinite(*it_x) && std::isfinite(*it_y) && std::isfinite(*it_z)) {
-        points_out.push_back(transform * tf2::Vector3(*it_x, *it_y, *it_z));
+      const bool other_fruit = it_label && **it_label > 0.5f;
+      if (it_label) {
+        ++*it_label;
       }
+      if (std::isfinite(*it_x) && std::isfinite(*it_y) && std::isfinite(*it_z)) {
+        (other_fruit ? fruit_points_out : points_out).push_back(
+          transform * tf2::Vector3(*it_x, *it_y, *it_z));
+      }
+    }
+    if (!fruit_points_out.empty()) {
+      RCLCPP_INFO(this->get_logger(), "Env points: %zu branch/leaf, %zu other fruit",
+                  points_out.size(), fruit_points_out.size());
     }
     return true;
   }
@@ -516,17 +544,25 @@ private:
            ay >= plate_y_inner_ - m && ay <= plate_y_outer_ + m;
   }
 
-  // [0, π) の各角度で板が通る空間に入る点を数え、コストの小さい順に返す
+  // [0, π) の各角度で板が通る空間に入る点を数え、コストの小さい順に返す。
+  // コストは 枝葉の点数 + other_fruit_weight × 他の果実の点数。
+  // 他の果実の点が板の通る空間に入らなければ、枝葉の点数だけで決まる（今まで通り）
   std::vector<RollCost> evaluateRollCosts(
     const tf2::Vector3 & target, const tf2::Vector3 & insert_dir,
-    const std::vector<tf2::Vector3> & obstacles) const
+    const std::vector<tf2::Vector3> & obstacles,
+    const std::vector<tf2::Vector3> & fruit_obstacles) const
   {
-    std::vector<tf2::Vector3> relevant;
-    for (const auto & p : obstacles) {
-      if (p.distance(target) > fruit_exclude_radius_) {
-        relevant.push_back(p - target);
-      }
-    }
+    const auto near_target = [&](const std::vector<tf2::Vector3> & points) {
+        std::vector<tf2::Vector3> out;
+        for (const auto & p : points) {
+          if (p.distance(target) > fruit_exclude_radius_) {
+            out.push_back(p - target);
+          }
+        }
+        return out;
+      };
+    const std::vector<tf2::Vector3> relevant = near_target(obstacles);
+    const std::vector<tf2::Vector3> relevant_fruit = near_target(fruit_obstacles);
 
     const tf2::Quaternion q_axis = toolAxisOrientation(insert_dir);
     const int num_rolls = std::max(1, static_cast<int>(std::round(180.0 / roll_step_deg_)));
@@ -535,11 +571,20 @@ private:
       tf2::Quaternion q_roll;
       q_roll.setRPY(0, 0, M_PI * i / num_rolls);
       const tf2::Matrix3x3 rot_inv = tf2::Matrix3x3((q_axis * q_roll).normalized()).transpose();
+      const auto hits = [&](const std::vector<tf2::Vector3> & points) {
+          return static_cast<int>(std::count_if(
+            points.begin(), points.end(),
+            [&](const tf2::Vector3 & p) {return inSweptPlates(rot_inv * p);}));
+        };
       costs[i].roll = M_PI * i / num_rolls;
-      costs[i].raw = static_cast<int>(std::count_if(
-        relevant.begin(), relevant.end(),
-        [&](const tf2::Vector3 & p) {return inSweptPlates(rot_inv * p);}));
+      costs[i].fruit = hits(relevant_fruit);
+      costs[i].raw = hits(relevant) + costs[i].fruit;
     }
+    const bool fruit_nearby = std::any_of(
+      costs.begin(), costs.end(), [](const RollCost & c) {return c.fruit > 0;});
+    const auto weighted = [&](const RollCost & c) {
+        return (c.raw - c.fruit) + other_fruit_weight_ * c.fruit;
+      };
 
     // 角度は π 周期なので円環として平均する
     const int half = std::min(
@@ -549,14 +594,27 @@ private:
     for (int i = 0; i < num_rolls; ++i) {
       double sum = 0.0;
       for (int k = -half; k <= half; ++k) {
-        sum += costs[((i + k) % num_rolls + num_rolls) % num_rolls].raw;
+        sum += weighted(costs[((i + k) % num_rolls + num_rolls) % num_rolls]);
       }
       costs[i].smoothed = sum / (2 * half + 1);
       log += std::to_string(static_cast<int>(std::round(costs[i].roll * 180.0 / M_PI))) + ":" +
-        std::to_string(costs[i].raw) + " ";
+        std::to_string(costs[i].raw);
+      if (fruit_nearby) {
+        log += "/" + std::to_string(costs[i].fruit);
+      }
+      log += " ";
     }
-    RCLCPP_INFO(this->get_logger(), "Contact points per roll [deg:points] (%zu obstacle points): %s",
-                relevant.size(), log.c_str());
+    if (fruit_nearby) {
+      RCLCPP_INFO(this->get_logger(),
+                  "Other fruit near the insert path: avoiding it first (weight %.1f). "
+                  "Contact points per roll [deg:points/fruit points] "
+                  "(%zu obstacle points, %zu fruit points): %s",
+                  other_fruit_weight_, relevant.size(), relevant_fruit.size(), log.c_str());
+    } else {
+      RCLCPP_INFO(this->get_logger(),
+                  "Contact points per roll [deg:points] (%zu obstacle points): %s",
+                  relevant.size(), log.c_str());
+    }
 
     std::stable_sort(costs.begin(), costs.end(), [](const RollCost & a, const RollCost & b) {
         return a.smoothed != b.smoothed ? a.smoothed < b.smoothed : a.raw < b.raw;
@@ -651,7 +709,8 @@ private:
 
   void publishContactMarkers(
     const tf2::Vector3 & target, const tf2::Vector3 & insert_dir, const double roll,
-    const int contact_points, const std::vector<tf2::Vector3> & obstacles) const
+    const RollCost & cost, const std::vector<tf2::Vector3> & obstacles,
+    const std::vector<tf2::Vector3> & fruit_obstacles) const
   {
     tf2::Quaternion q_roll;
     q_roll.setRPY(0, 0, roll);
@@ -699,17 +758,27 @@ private:
     hits.scale.y = 0.005;
     hits.color.r = 1.0f;
     hits.color.a = 1.0f;
+    // 他の果実の点はオレンジで出す
+    visualization_msgs::msg::Marker fruit_hits = hits;
+    fruit_hits.ns = "fruit_contact_points";
+    fruit_hits.color.g = 0.6f;
     const tf2::Matrix3x3 rot_inv = rot.transpose();
-    for (const auto & p : obstacles) {
-      if (p.distance(target) > fruit_exclude_radius_ && inSweptPlates(rot_inv * (p - target))) {
-        geometry_msgs::msg::Point pt;
-        pt.x = p.x();
-        pt.y = p.y();
-        pt.z = p.z();
-        hits.points.push_back(pt);
-      }
-    }
+    const auto add_hits = [&](const std::vector<tf2::Vector3> & points,
+        visualization_msgs::msg::Marker & marker) {
+        for (const auto & p : points) {
+          if (p.distance(target) > fruit_exclude_radius_ && inSweptPlates(rot_inv * (p - target))) {
+            geometry_msgs::msg::Point pt;
+            pt.x = p.x();
+            pt.y = p.y();
+            pt.z = p.z();
+            marker.points.push_back(pt);
+          }
+        }
+      };
+    add_hits(obstacles, hits);
+    add_hits(fruit_obstacles, fruit_hits);
     markers.markers.push_back(hits);
+    markers.markers.push_back(fruit_hits);
 
     visualization_msgs::msg::Marker info;
     info.header.frame_id = target_frame_;
@@ -728,8 +797,8 @@ private:
     info.color.b = 1.0f;
     info.color.a = 1.0f;
     char text[128];
-    std::snprintf(text, sizeof(text), "roll=%.0fdeg\ncontact=%dpts",
-                  roll * 180.0 / M_PI, contact_points);
+    std::snprintf(text, sizeof(text), "roll=%.0fdeg\ncontact=%dpts\nfruit=%dpts",
+                  roll * 180.0 / M_PI, cost.raw, cost.fruit);
     info.text = text;
     markers.markers.push_back(info);
 
@@ -1005,6 +1074,7 @@ private:
   double plate_z_from_j6_;
   double contact_margin_;
   double fruit_exclude_radius_;
+  double other_fruit_weight_;
   double cost_smoothing_deg_;
   int max_contact_points_;
   bool dry_run_;
